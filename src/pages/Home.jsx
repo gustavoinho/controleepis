@@ -273,6 +273,9 @@ function ItemModal({
       item?.observacoes || ""
     );
 
+  const [tamanho, setTamanho] =
+    useState(item?.tamanho || "");
+
   const [imagem, setImagem] =
     useState(
       item?.imagem ||
@@ -405,6 +408,11 @@ function ItemModal({
         observacoes:
           observacoes.trim(),
 
+        tamanho:
+          status === "uniforme"
+            ? tamanho.trim()
+            : "",
+
         imagem:
           typeof imagem ===
           "string"
@@ -530,11 +538,18 @@ function ItemModal({
                             ? "selected"
                             : ""
                         }`}
-                        onClick={() =>
+                        onClick={() => {
                           setStatus(
                             categoria.id
-                          )
-                        }
+                          );
+
+                          if (
+                            categoria.id !==
+                            "uniforme"
+                          ) {
+                            setTamanho("");
+                          }
+                        }}
                       >
                         <span className="category-icon">
                           {
@@ -624,6 +639,25 @@ function ItemModal({
                       )
                     }
                     placeholder="Ex.: 12345"
+                  />
+                </label>
+              )}
+
+              {status === "uniforme" && (
+                <label className="field">
+                  <span>
+                    Tamanho
+                  </span>
+
+                  <input
+                    value={tamanho}
+                    onChange={(e) =>
+                      setTamanho(
+                        e.target.value
+                      )
+                    }
+                    placeholder="Ex.: P, M, G, GG, 42..."
+                    maxLength={30}
                   />
                 </label>
               )}
@@ -844,6 +878,15 @@ function ItemCard({
                   CA: {item.ca}
                 </span>
               )}
+
+            {categoria ===
+              "uniforme" &&
+              item.tamanho && (
+                <span className="size-label">
+                  Tamanho:{" "}
+                  {item.tamanho}
+                </span>
+              )}
           </div>
 
           <div className="collapsed-stock">
@@ -910,6 +953,15 @@ function ItemCard({
                   item.ca && (
                     <span className="ca-label">
                       CA: {item.ca}
+                    </span>
+                  )}
+
+                {categoria ===
+                  "uniforme" &&
+                  item.tamanho && (
+                    <span className="size-label">
+                      Tamanho:{" "}
+                      {item.tamanho}
                     </span>
                   )}
               </div>
@@ -1069,7 +1121,28 @@ export default function Home() {
   const importInputRef =
     useRef(null);
 
+  /*
+   * Guarda o backup mais recente
+   * sem depender do estado durante
+   * o fechamento da página.
+   */
+  const autosaveBackupRef =
+    useRef(null);
+
+  /*
+   * Evita executar o autosave
+   * mais de uma vez no mesmo
+   * descarregamento.
+   */
   const autosaveExecutado =
+    useRef(false);
+
+  /*
+   * Indica que o navegador iniciou
+   * um processo de descarregamento
+   * que passou pelo beforeunload.
+   */
+  const autosaveSolicitadoRef =
     useRef(false);
 
   /* =======================================================
@@ -1086,10 +1159,6 @@ export default function Home() {
       );
     }
 
-    /*
-     * Não existe mais fila de sincronização
-     * com banco de dados.
-     */
     setUltimaEdicao(
       typeof api.getLastEdit ===
         "function"
@@ -1181,20 +1250,9 @@ export default function Home() {
 
   /* =======================================================
      GERAR BACKUP LOCAL
-     
-     O backup é criado diretamente a partir
-     dos dados locais.
   ======================================================= */
 
   async function obterBackupLocal() {
-    /*
-     * O api.js novo deverá fornecer
-     * exportBackup().
-     *
-     * Se não existir, usamos os itens
-     * carregados na memória como fallback.
-     */
-
     if (
       typeof api.exportBackup ===
       "function"
@@ -1300,10 +1358,6 @@ export default function Home() {
 
       link.remove();
 
-      /*
-       * Damos um pequeno tempo para
-       * o navegador iniciar o download.
-       */
       setTimeout(() => {
         URL.revokeObjectURL(
           url
@@ -1355,107 +1409,128 @@ export default function Home() {
   }
 
   /* =======================================================
-     AUTOSAVE AO SAIR
-     
-     IMPORTANTE:
-     O navegador pode bloquear downloads
-     iniciados durante o fechamento da aba.
-
-     Mesmo assim tentamos fazer o backup.
+     MANTER BACKUP ATUALIZADO
   ======================================================= */
 
-  async function executarAutosave() {
-    if (
-      autosaveExecutado.current
-    ) {
+  useEffect(() => {
+    autosaveBackupRef.current = {
+      versao: 1,
+      aplicativo:
+        "Controle EPI",
+      exportadoEm:
+        new Date().toISOString(),
+      items: Array.isArray(items)
+        ? items
+        : [],
+    };
+  }, [items]);
+
+  /* =======================================================
+     AUTOSAVE AO DESCARREGAR A PÁGINA
+
+     IMPORTANTE:
+
+     - NÃO usamos visibilitychange.
+     - Trocar de aba do navegador não dispara autosave.
+     - Minimizar o navegador não dispara autosave.
+     - Trocar de janela não dispara autosave.
+     - O navegador decide quando beforeunload deve
+       apresentar sua confirmação nativa.
+     - O texto personalizado pode ser ignorado pelos
+       navegadores modernos.
+     - Se o usuário cancelar a saída, pagehide não deve
+       ocorrer e o autosave não é executado.
+     - Se a página realmente for descarregada depois
+       da confirmação, pagehide tenta iniciar o download.
+  ======================================================= */
+
+  function executarAutosaveNoFechamento() {
+    if (autosaveExecutado.current) {
       return;
     }
 
-    autosaveExecutado.current =
-      true;
+    autosaveExecutado.current = true;
 
     try {
-      /*
-       * Primeiro garante que o estado
-       * local já foi atualizado pelo api.js.
-       */
-      if (
-        typeof api.flushLocalSave ===
-        "function"
-      ) {
-        try {
-          await api.flushLocalSave();
-        } catch {}
-      }
-
       const backup =
-        await obterBackupLocal();
+        autosaveBackupRef.current;
 
-      baixarJSON(
-        backup,
-        true
-      );
+      if (
+        backup &&
+        Array.isArray(
+          backup.items
+        )
+      ) {
+        baixarJSON(
+          backup,
+          true
+        );
+      }
     } catch (error) {
       console.error(
-        "Erro no autosave:",
+        "Erro no autosave ao fechar:",
         error
       );
     }
   }
 
-  /* =======================================================
-     EVENTOS DE SAÍDA DA PÁGINA
-  ======================================================= */
-
   useEffect(() => {
-    const handlePageHide = () => {
-      executarAutosave();
-    };
-
     const handleBeforeUnload =
-      () => {
-        executarAutosave();
+      (event) => {
+        /*
+         * Apenas informa ao navegador
+         * que existe trabalho/alteração
+         * que deve gerar confirmação.
+         *
+         * O navegador moderno pode
+         * substituir o texto abaixo
+         * por sua própria mensagem.
+         */
+        autosaveSolicitadoRef.current =
+          true;
+
+        event.preventDefault();
+
+        event.returnValue = "";
+
+        return "";
       };
 
-    const handleVisibilityChange =
+    const handlePageHide =
       () => {
+        /*
+         * pagehide só chega aqui quando
+         * a página realmente entra no
+         * processo de descarregamento.
+         *
+         * Não usamos visibilitychange.
+         */
         if (
-          document.visibilityState ===
-          "hidden"
+          autosaveSolicitadoRef.current
         ) {
-          executarAutosave();
+          executarAutosaveNoFechamento();
         }
       };
-
-    window.addEventListener(
-      "pagehide",
-      handlePageHide
-    );
 
     window.addEventListener(
       "beforeunload",
       handleBeforeUnload
     );
 
-    document.addEventListener(
-      "visibilitychange",
-      handleVisibilityChange
+    window.addEventListener(
+      "pagehide",
+      handlePageHide
     );
 
     return () => {
-      window.removeEventListener(
-        "pagehide",
-        handlePageHide
-      );
-
       window.removeEventListener(
         "beforeunload",
         handleBeforeUnload
       );
 
-      document.removeEventListener(
-        "visibilitychange",
-        handleVisibilityChange
+      window.removeEventListener(
+        "pagehide",
+        handlePageHide
       );
     };
   }, []);
@@ -1524,10 +1599,6 @@ export default function Home() {
         backup
       );
 
-      /*
-       * Recarrega diretamente do armazenamento
-       * local depois da importação.
-       */
       await load();
 
       atualizarStatus();
@@ -1566,7 +1637,7 @@ export default function Home() {
       ) {
         data =
           await api.getItems(
-            search
+            ""
           );
       }
 
@@ -1590,14 +1661,8 @@ export default function Home() {
   }
 
   useEffect(() => {
-    const timer =
-      setTimeout(() => {
-        load();
-      }, 100);
-
-    return () =>
-      clearTimeout(timer);
-  }, [search]);
+    load();
+  }, []);
 
   /* =======================================================
      ALTERAR QUANTIDADE
@@ -1767,50 +1832,107 @@ export default function Home() {
   }
 
   /* =======================================================
-     FILTROS
+     PESQUISA UNIVERSAL
   ======================================================= */
 
   const itemsExibidos =
     useMemo(() => {
+      const termo =
+        search
+          .trim()
+          .toLocaleLowerCase(
+            "pt-BR"
+          );
+
+      /*
+       * SEM PESQUISA:
+       * mostra somente a categoria
+       * atualmente selecionada.
+       */
+      if (!termo) {
+        return items.filter(
+          (item) =>
+            (
+              item.status ||
+              item.tipo ||
+              "epi"
+            ) === tab
+        );
+      }
+
+      /*
+       * COM PESQUISA:
+       * pesquisa em TODAS as categorias.
+       */
       return items.filter(
-        (item) =>
-          (item.status ||
-            item.tipo ||
-            "epi") ===
-          tab
+        (item) => {
+          const campos = [
+            item.nome,
+            item.ca,
+            item.observacoes,
+            item.status,
+            item.tipo,
+            item.tamanho,
+
+            /*
+             * Alguns dados antigos
+             * podem utilizar outros
+             * nomes para o tamanho.
+             */
+            item.tamanhoUniforme,
+            item.size,
+          ];
+
+          return campos.some(
+            (campo) =>
+              String(
+                campo ?? ""
+              )
+                .toLocaleLowerCase(
+                  "pt-BR"
+                )
+                .includes(
+                  termo
+                )
+          );
+        }
       );
-    }, [
-      items,
-      tab,
-    ]);
+    }, [items, tab, search]);
+
+  /* =======================================================
+     CONTADORES
+  ======================================================= */
 
   const contadores =
     useMemo(() => {
       return {
         epi: items.filter(
           (i) =>
-            (i.status ||
+            (
+              i.status ||
               i.tipo ||
-              "epi") ===
-            "epi"
+              "epi"
+            ) === "epi"
         ).length,
 
         material:
           items.filter(
             (i) =>
-              (i.status ||
+              (
+                i.status ||
                 i.tipo ||
-                "epi") ===
-              "material"
+                "epi"
+              ) === "material"
           ).length,
 
         uniforme:
           items.filter(
             (i) =>
-              (i.status ||
+              (
+                i.status ||
                 i.tipo ||
-                "epi") ===
-              "uniforme"
+                "epi"
+              ) === "uniforme"
           ).length,
       };
     }, [items]);
@@ -1889,6 +2011,14 @@ export default function Home() {
           </button>
         </div>
 
+        {/* =================================================
+            TOOLBAR CORRIGIDA
+
+            Última edição e pesquisa agora ficam
+            em linhas separadas. Isso evita que
+            a pesquisa fique estreita no notebook.
+        ================================================= */}
+
         <div className="toolbar">
           <div className="last-edit-bar">
             <div className="last-edit-info">
@@ -1944,17 +2074,27 @@ export default function Home() {
             </div>
           </div>
 
+          {/* PESQUISA UNIVERSAL */}
           <div className="search-box">
-            <span>⌕</span>
+            <span
+              aria-hidden="true"
+              className="search-icon"
+            >
+              ⌕
+            </span>
 
             <input
+              type="search"
               value={search}
               onChange={(e) =>
                 setSearch(
                   e.target.value
                 )
               }
-              placeholder="Pesquisar por nome, CA ou observação..."
+              placeholder="Pesquisar em todo o estoque por nome, CA, tamanho ou observação..."
+              aria-label="Pesquisar em todo o estoque"
+              autoComplete="off"
+              spellCheck={false}
             />
 
             {search && (
@@ -1963,12 +2103,18 @@ export default function Home() {
                 onClick={() =>
                   setSearch("")
                 }
+                aria-label="Limpar pesquisa"
+                title="Limpar pesquisa"
               >
                 ×
               </button>
             )}
           </div>
         </div>
+
+        {/* =================================================
+            TABS
+        ================================================= */}
 
         <div className="tabs">
           {CATEGORIAS.map(
@@ -2011,6 +2157,10 @@ export default function Home() {
             )
           )}
         </div>
+
+        {/* =================================================
+            RESULTADOS
+        ================================================= */}
 
         {carregando ? (
           <div className="loading-state">
@@ -2081,6 +2231,10 @@ export default function Home() {
         )}
       </main>
 
+      {/* =================================================
+          MODAL ITEM
+      ================================================= */}
+
       {modal?.tipo ===
         "item" && (
         <ItemModal
@@ -2091,6 +2245,10 @@ export default function Home() {
           onSaved={load}
         />
       )}
+
+      {/* =================================================
+          MODAL EXCLUSÃO
+      ================================================= */}
 
       {itemParaExcluir && (
         <ModalConfirmacao
